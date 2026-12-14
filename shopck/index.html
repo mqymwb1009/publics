@@ -1,0 +1,670 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>购买卡密</title>
+
+  <!--
+    核心防护：CSP frame-src 白名单。
+    浏览器在【每次重定向】时都会重新校验 frame-src，
+    因此目标站 302 到广告域名时会被直接阻断，广告页加载不出来。
+
+    另外还有「预热 cookie」：跨域 fetch + credentials 让站点把
+    Set-Cookie: k=<YYMMDD> 发下来。cookie 一到位，iframe 就直接 200，
+    手机端也能正常显示发卡页（不需要再跳广告）。
+
+    站点换域名时，只需在此处增补白名单即可。
+  -->
+  <meta http-equiv="Content-Security-Policy" content="
+    default-src 'self';
+    frame-src https://kamijishou.cn;
+    img-src 'self' data: https://kamijishou.cn;
+    style-src 'self' 'unsafe-inline';
+    script-src 'self' 'unsafe-inline';
+    connect-src 'self' https://kamijishou.cn;
+    form-action 'self' https://kamijishou.cn;
+  ">
+
+  <style>
+    :root {
+      --brand: #1677ff;
+      --bg: #f5f6f8;
+      --text: #1f2329;
+      --sub: #8f959e;
+      --warn-bg: #fff7e6;
+      --warn-bd: #ffd591;
+      --warn-text: #ad6800;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+
+    #app {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      height: 100dvh;
+    }
+
+    /* ---------- 顶栏 ---------- */
+    .bar {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 12px;
+      background: #fff;
+      border-bottom: 1px solid #e5e6eb;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, .03);
+    }
+
+    .bar .title {
+      flex: 1 1 auto;
+      min-width: 0;
+      font-weight: 600;
+      font-size: 15px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .btn {
+      flex: 0 0 auto;
+      appearance: none;
+      border: 1px solid #d0d3d9;
+      background: #fff;
+      color: var(--text);
+      font-size: 13px;
+      padding: 6px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background .15s, border-color .15s;
+      white-space: nowrap;
+    }
+
+    .btn:hover {
+      background: #f7f8fa;
+      border-color: #b8bcc4;
+    }
+
+    .btn:active {
+      background: #eef0f3;
+    }
+
+    .btn.primary {
+      background: var(--brand);
+      border-color: var(--brand);
+      color: #fff;
+    }
+
+    .btn.primary:hover {
+      background: #0d63e0;
+      border-color: #0d63e0;
+    }
+
+    /* ---------- 内容区 ---------- */
+    .stage {
+      position: relative;
+      flex: 1 1 auto;
+      min-height: 0;
+      background: #fff;
+    }
+
+    iframe#shop {
+      display: block;
+      width: 100%;
+      height: 100%;
+      border: 0;
+      background: #fff;
+    }
+
+    /* ---------- 加载中 ---------- */
+    .loading {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      background: #fff;
+      z-index: 5;
+      transition: opacity .25s;
+    }
+
+    .loading.hide {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .spinner {
+      width: 32px;
+      height: 32px;
+      border: 3px solid rgba(0, 0, 0, .08);
+      border-top-color: var(--brand);
+      border-radius: 50%;
+      animation: spin .9s linear infinite;
+    }
+
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    .loading .txt {
+      font-size: 13px;
+      color: var(--sub);
+    }
+
+    /* ---------- 拦截/异常提示 ---------- */
+    .blocked {
+      position: absolute;
+      inset: 0;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 28px 22px;
+      background: #fff;
+      z-index: 6;
+      text-align: center;
+    }
+
+    .blocked.show {
+      display: flex;
+    }
+
+    .blocked .icon {
+      font-size: 40px;
+      line-height: 1;
+      margin-bottom: 14px;
+    }
+
+    .blocked h2 {
+      margin: 0 0 10px;
+      font-size: 17px;
+      font-weight: 600;
+    }
+
+    .blocked p {
+      margin: 0 0 8px;
+      font-size: 13.5px;
+      color: var(--sub);
+      max-width: 460px;
+    }
+
+    .blocked .tip {
+      margin: 16px 0 20px;
+      padding: 12px 14px;
+      border: 1px solid var(--warn-bd);
+      background: var(--warn-bg);
+      color: var(--warn-text);
+      border-radius: 8px;
+      font-size: 13px;
+      text-align: left;
+      max-width: 460px;
+      line-height: 1.7;
+    }
+
+    .blocked .tip b {
+      color: #874d00;
+    }
+
+    .blocked .actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+
+    .blocked .url {
+      margin-top: 18px;
+      font-size: 12px;
+      color: #bbbfc4;
+      word-break: break-all;
+      max-width: 460px;
+    }
+
+    /* ---------- 移动端提示条 ---------- */
+    .mobile-hint {
+      display: none;
+      flex: 0 0 auto;
+      padding: 9px 14px;
+      background: var(--warn-bg);
+      border-bottom: 1px solid var(--warn-bd);
+      color: var(--warn-text);
+      font-size: 12.5px;
+      line-height: 1.6;
+    }
+
+    .mobile-hint.show {
+      display: block;
+    }
+
+    /* ---------- Toast ---------- */
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 40px;
+      transform: translateX(-50%) translateY(12px);
+      background: rgba(0, 0, 0, .82);
+      color: #fff;
+      font-size: 13px;
+      padding: 9px 16px;
+      border-radius: 8px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity .2s, transform .2s;
+      z-index: 99;
+      max-width: 84vw;
+      text-align: center;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+  </style>
+</head>
+
+<body>
+  <div id="app">
+    <!-- 顶栏 -->
+    <div class="bar">
+      <div class="title">购买卡密</div>
+      <button class="btn" id="btnReload" type="button">刷新</button>
+      <button class="btn" id="btnCopy" type="button">复制链接</button>
+      <button class="btn primary" id="btnOpen" type="button">新窗口打开</button>
+    </div>
+
+    <!-- 移动端提示 -->
+    <div class="mobile-hint" id="mobileHint">
+      检测到手机浏览器。该站 cookie 是 SameSite=Lax，跨站 iframe 带不上，
+      所以下方可能空白并自动重试。若仍空白，点<b>「进入购买页」</b>整页跳转
+      （cookie 已预热好，不会跳广告）。
+    </div>
+
+    <!-- 内容 -->
+    <div class="stage">
+      <!-- 加载中 -->
+      <div class="loading" id="loading">
+        <div class="spinner"></div>
+        <div class="txt">正在加载发卡页面…</div>
+      </div>
+
+      <!-- 拦截提示 -->
+      <div class="blocked" id="blocked">
+        <div class="icon">🛡️</div>
+        <h2>已拦截广告跳转</h2>
+        <p>发卡网站对手机 UA 会 302 跳到广告页（*.club）。本页已用 CSP 白名单拦下。</p>
+
+        <div class="tip">
+          <b>为什么这里还是空白：</b>该站的 cookie 是 <code>SameSite=Lax</code>，
+          浏览器<b>不会</b>在跨站 iframe 里发送它 —— iframe 拿不到 cookie，
+          每次都还会跳广告。<br>
+          <b>解决办法：</b>点下方「进入购买页」，改成整页跳转。
+          cookie 已经预先写好，顶层跳转会带上它，直接就是正常页（<b>不会跳广告</b>）。
+        </div>
+
+        <div class="actions">
+          <button class="btn primary" id="btnGoto" type="button">进入购买页</button>
+          <button class="btn" id="btnRetry" type="button">重试</button>
+        </div>
+
+        <div class="url" id="urlText"></div>
+      </div>
+
+      <!-- file:// 本地打开警告 -->
+      <div class="blocked" id="fileWarn">
+        <div class="icon">⚠️</div>
+        <h2>请用 https 打开本页</h2>
+        <p>检测到你是用<b>本地文件（file://）</b>方式打开这个页面。</p>
+
+        <div class="tip">
+          浏览器把 <code>file://</code> 当作<b>不透明源</b>：<br>
+          · 不能写别的域的 cookie（<code>document.cookie</code> 也是隔离的）
+          · 跨域 fetch / iframe 请求都按第三方处理，cookie 不发送<br><br>
+          所以你会在开发者工具里看到 cookie 挂在 <code>file://</code> 下，
+          而真正的发卡页请求里<b>没有</b>这个 cookie —— 它写错了地方。<br><br>
+          <b>解决办法：</b>把本页放到 GitHub Pages（<code>https://xxx.github.io/…</code>）
+          或其他任何 http(s) 站点再访问。<br>
+          <b>或者：</b>直接点下面的按钮——整页跳转到发卡页（跳到目标站后 cookie 就是第一方的了）。
+        </div>
+
+        <div class="actions">
+          <button class="btn primary" id="btnFileGoto" type="button">直接进入购买页</button>
+          <button class="btn" id="btnFileCopy" type="button">复制链接</button>
+        </div>
+
+        <div class="url" id="urlText2"></div>
+      </div>
+
+      <!-- 目标站点 -->
+      <iframe id="shop" title="购买卡密" referrerpolicy="no-referrer-when-downgrade"
+        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"></iframe>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      /* ======================= 配置 ======================= */
+      /** 发卡页地址 */
+      var SHOP_URL = 'https://kamijishou.cn/shop/YO6TXYD6';
+
+      /** 只允许这个域名出现在 iframe 里 */
+      var ALLOWED_HOST = 'kamijishou.cn';
+
+      /** 多久没加载成功就认为被拦截/失败 */
+      var TIMEOUT_MS = 9000;
+
+      /* ======================= 元素 ======================= */
+      var iframe = document.getElementById('shop');
+      var loading = document.getElementById('loading');
+      var blocked = document.getElementById('blocked');
+      var mobileHint = document.getElementById('mobileHint');
+      var urlText = document.getElementById('urlText');
+      var toastEl = document.getElementById('toast');
+
+      var loadedOnce = false;
+      var loadCount = 0;
+      var timer = null;
+      var opened = false;   // 本次是否已经 showBlocked
+
+      /* 自动重试 */
+      var autoReloadCount = 0;
+      var autoTimer = null;
+      var MAX_AUTO_RELOAD = 5;
+
+      /* ======================= 工具 ======================= */
+      function isMobile() {
+        var ua = navigator.userAgent || '';
+        return /Android|iPhone|iPad|iPod|Mobile|HarmonyOS|MicroMessenger/i.test(ua);
+      }
+
+      function toast(msg) {
+        toastEl.textContent = msg;
+        toastEl.classList.add('show');
+        clearTimeout(toastEl._t);
+        toastEl._t = setTimeout(function () {
+          toastEl.classList.remove('show');
+        }, 2200);
+      }
+
+      function hideLoading() {
+        loading.classList.add('hide');
+      }
+
+      function showBlocked() {
+        if (opened) return;
+        opened = true;
+        hideLoading();
+        blocked.classList.add('show');
+      }
+
+      function hideBlocked() {
+        opened = false;
+        blocked.classList.remove('show');
+      }
+
+      /* ======================= 预热 cookie ======================= */
+
+      /**
+       * 让服务端把 cookie 发下来（静态页面没法直接写别人的 cookie）。
+       *
+       * 服务端首次访问会返回：
+       *   302 + Set-Cookie: k=<YYMMDD> + Location: *.club（广告）
+       *
+       * 注意 redirect 必须用 'follow'，不能用 'manual'：
+       *   · 'manual' 返回的是 opaqueredirect（不可见响应），
+       *     实测 Chrome 不会应用里面的 Set-Cookie -> cookie 写不进去。
+       *   · 'follow' 时第一个 302 响应的 Set-Cookie 会被正常应用；
+       *     随后浏览器跟随到 .club 的请求会被我们自己的 CSP connect-src
+       *     拦掉（因为白名单里只有 kamijishou.cn）——fetch reject，但 cookie 已写入。
+       *
+       * 另加 XHR 兜底：withCredentials 的 XHR 即使被 CORS 拦住响应内容，
+       * 响应头里的 Set-Cookie 仍会被应用。
+       */
+      function preheatCookie(done) {
+        var finished = false;
+        function finish() {
+          if (finished) return;
+          finished = true;
+          done();
+        }
+
+        // ---- 方式 1：fetch（redirect: follow）----
+        try {
+          if (typeof fetch === 'function') {
+            fetch(SHOP_URL, {
+              method: 'GET',
+              mode: 'no-cors',
+              credentials: 'include',
+              redirect: 'follow',        // ★ 关键：不能是 manual
+              cache: 'no-store'
+            }).then(finish).catch(finish);
+          }
+        } catch (e) {
+        }
+
+        // ---- 方式 2：XHR 兜底（withCredentials）----
+        try {
+          var x = new XMLHttpRequest();
+          x.open('GET', SHOP_URL, true);
+          x.withCredentials = true;
+          x.timeout = 2000;
+          x.onload = x.onerror = x.ontimeout = finish;
+          x.send();
+        } catch (e) {
+        }
+
+        // 无论如何，最多等 1200ms 就继续（别卡住流程）
+        setTimeout(finish, 1200);
+      }
+
+      /* ======================= 自动重试 ======================= */
+
+      /**
+       * 广告跳转为什么会出现：
+       *   服务端 Set-Cookie 没带 SameSite -> Chrome 按 SameSite=Lax。
+       *   Lax cookie 不会随【跨站 iframe】请求发送，
+       *   所以 iframe 第一次加载往往不带 cookie -> 服务端 302 到 .club 广告页。
+       *
+       * 我们的应对：
+       *   1. CSP frame-src 白名单把 .club 跳转直接拦死（广告页加载不出来）
+       *   2. 发现被拦（超时没加载成功）就自动强制刷新、重新预热 cookie、再试
+       *   3. 达到重试上限才显示「已拦截跳转」的提示面板
+       */
+      function scheduleAutoReload() {
+        if (autoReloadCount >= MAX_AUTO_RELOAD) {
+          showBlocked();           // 到上限了，展示提示面板
+          return;
+        }
+        autoReloadCount++;
+        var wait = Math.min(600 + autoReloadCount * 500, 3000);
+        loading.classList.remove('hide');
+        var txt = loading.querySelector('.txt');
+        if (txt) txt.textContent = '已拦截广告跳转，正在重试（' + autoReloadCount
+          + '/' + MAX_AUTO_RELOAD + '）…';
+
+        clearTimeout(autoTimer);
+        autoTimer = setTimeout(function () {
+          doLoad();
+        }, wait);
+      }
+
+      /* ======================= 载入 ======================= */
+      /** 真正的加载动作（不重置重试计数） */
+      function doLoad() {
+        loadedOnce = false;
+        loadCount = 0;
+        hideBlocked();
+        loading.classList.remove('hide');
+        urlText.textContent = SHOP_URL;
+
+        // 每次重新载入前清空，确保触发 load
+        iframe.src = 'about:blank';
+
+        // 先预热 cookie，再加载 iframe
+        preheatCookie(function () {
+          setTimeout(function () {
+            iframe.src = SHOP_URL;
+          }, 30);
+
+          clearTimeout(timer);
+          timer = setTimeout(function () {
+            if (!loadedOnce) {
+              // 超时未加载 -> 被 CSP 拦了（广告页出不来）-> 自动重试
+              scheduleAutoReload();
+            }
+          }, TIMEOUT_MS);
+        });
+      }
+
+      /** 用户主动点击「刷新 / 重试」：重置重试计数 */
+      function load() {
+        autoReloadCount = 0;
+        clearTimeout(autoTimer);
+        doLoad();
+      }
+
+      /* ======================= iframe 事件 ======================= */
+      iframe.addEventListener('load', function () {
+        loadCount++;
+        loadedOnce = true;
+        clearTimeout(timer);
+
+        // 判断是否可读取（同源说明不是目标站，通常是我们自己设的 about:blank）
+        var sameOrigin = true;
+        try {
+          // eslint-disable-next-line no-unused-expressions
+          iframe.contentWindow.location.href;
+        } catch (e) {
+          sameOrigin = false;
+        }
+
+        if (sameOrigin) {
+          // about:blank / 被拦截后的空文档：继续等真正的页面
+          return;
+        }
+
+        // 成功到达正常页面 -> 重置重试计数
+        autoReloadCount = 0;
+        clearTimeout(autoTimer);
+
+        hideLoading();
+      });
+
+      /* ======================= 按钮 ======================= */
+      document.getElementById('btnReload').addEventListener('click', function () {
+        load();
+        toast('已重新加载');
+      });
+
+      document.getElementById('btnRetry').addEventListener('click', function () {
+        load();
+        toast('已重试');
+      });
+
+      document.getElementById('btnCopy').addEventListener('click', function () {
+        copy(SHOP_URL);
+      });
+
+      function copy(text) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () {
+            toast('链接已复制');
+          }).catch(function () {
+            fallbackCopy(text);
+          });
+        } else {
+          fallbackCopy(text);
+        }
+      }
+
+      function fallbackCopy(text) {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        var ok = false;
+        try { ok = document.execCommand('copy'); } catch (e) { }
+        document.body.removeChild(ta);
+        toast(ok ? '链接已复制' : '复制失败，请手动选择');
+      }
+
+      function openExternal() {
+        window.open(SHOP_URL, '_blank', 'noopener,noreferrer');
+      }
+
+      document.getElementById('btnOpen').addEventListener('click', openExternal);
+
+      // 「进入购买页」：顶层跳转。
+      // SameSite=Lax 的 cookie 在顶层 GET 导航时会发送 → 拿到 200 正常页。
+      document.getElementById('btnGoto').addEventListener('click', function () {
+        location.href = SHOP_URL;
+      });
+
+      /* ======================= file:// 处理 ======================= */
+      /**
+       * 本地 file:// 打开时的处理。
+       *
+       * Chrome 把 file:// 当作不透明源：
+       *   - 读不到也用不了别的域的 cookie
+       *   - 跨域 fetch / iframe 都被当第三方请求，cookie 不发送
+       * 所以预热逻辑在这里注定失败，直接给出明确提示。
+       */
+      function showFileWarn() {
+        hideLoading();
+        var w = document.getElementById('fileWarn');
+        if (w) w.classList.add('show');
+        var u = document.getElementById('urlText2');
+        if (u) u.textContent = SHOP_URL;
+      }
+
+      document.getElementById('btnFileGoto').addEventListener('click',
+        function () {
+          location.href = SHOP_URL;
+        });
+
+      document.getElementById('btnFileCopy').addEventListener('click',
+        function () {
+          copy(SHOP_URL);
+        });
+
+      /* ======================= 启动 ======================= */
+      if (location.protocol === 'file:') {
+        showFileWarn();
+        return;
+      }
+
+      if (isMobile()) {
+        mobileHint.classList.add('show');
+      }
+      load();
+    })();
+  </script>
+</body>
+
+</html>
